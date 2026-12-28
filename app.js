@@ -6,10 +6,10 @@
 // Application State
 const state = {
   unit: localStorage.getItem('skypulse_unit') || 'celsius', // 'celsius' | 'fahrenheit'
-  city: localStorage.getItem('skypulse_last_city') || 'London',
-  country: 'United Kingdom',
-  lat: 51.5072,
-  lon: -0.1276,
+  city: localStorage.getItem('skypulse_last_city') || 'Mumbai',
+  country: 'India',
+  lat: 19.07,
+  lon: 72.88,
   weatherData: null,
   isLoading: false
 };
@@ -250,7 +250,32 @@ function getWindDirectionText(degrees) {
 }
 
 // Fallback Mock Telemetry in case of network constraint or offline usage
+const FEATURED = [
+  { name: 'Mumbai', country: 'India', lat: 19.07, lon: 72.88 },
+  { name: 'Delhi', country: 'India', lat: 28.65, lon: 77.23 }
+];
+
+function sampleForecast(city, temp, humidity) {
+  return {
+    ...city,
+    current: {
+      temperature_2m: temp, relative_humidity_2m: humidity, apparent_temperature: temp + 2,
+      is_day: 1, precipitation: 0, weather_code: 2, surface_pressure: 1012,
+      wind_speed_10m: 12, wind_direction_10m: 225, uv_index: 5
+    },
+    daily: {
+      time: Array.from({ length: 5 }, (_, i) => new Date(Date.now() + i * 86400000).toISOString().slice(0, 10)),
+      weather_code: [2, 1, 3, 2, 0],
+      temperature_2m_max: [2, 3, 1, 2, 3].map(offset => temp + offset),
+      temperature_2m_min: [5, 4, 6, 5, 4].map(offset => temp - offset),
+      precipitation_probability_max: [10, 5, 20, 10, 0]
+    }
+  };
+}
+
 const FALLBACK_DATA = {
+  Mumbai: sampleForecast(FEATURED[0], 30, 74),
+  Delhi: sampleForecast(FEATURED[1], 25, 45),
   'London': {
     country: 'United Kingdom',
     lat: 51.5072,
@@ -433,7 +458,9 @@ async function fetchWeatherData(lat, lon) {
 }
 
 // Main Weather Fetch Coordinator
+let latestRequest = 0;
 async function loadWeather(cityName) {
+  const request = ++latestRequest;
   showLoading(true);
   hideError();
 
@@ -443,7 +470,8 @@ async function loadWeather(cityName) {
 
     try {
       // 1. Resolve City Coordinates
-      geo = await fetchCityCoordinates(cityName);
+      geo = FEATURED.find(city => city.name.toLowerCase() === cityName.trim().toLowerCase())
+        || await fetchCityCoordinates(cityName);
       // 2. Fetch Live Weather Data
       weather = await fetchWeatherData(geo.lat, geo.lon);
     } catch (networkErr) {
@@ -457,12 +485,13 @@ async function loadWeather(cityName) {
       if (matchedKey) {
         const item = FALLBACK_DATA[matchedKey];
         geo = { name: matchedKey, country: item.country, lat: item.lat, lon: item.lon };
-        weather = { current: item.current, daily: item.daily };
+        weather = { demo: true, current: item.current, daily: item.daily };
       } else {
         throw networkErr; // Rethrow to show clean error UI
       }
     }
 
+    if (request !== latestRequest) return;
     // Update state
     state.city = geo.name;
     state.country = geo.country;
@@ -477,9 +506,10 @@ async function loadWeather(cityName) {
     updateActiveCityChip(state.city);
 
   } catch (err) {
+    if (request !== latestRequest) return;
     showError('Unable to Load Weather', err.message || 'Please verify the city name and try again.');
   } finally {
-    showLoading(false);
+    if (request === latestRequest) showLoading(false);
   }
 }
 
@@ -523,7 +553,7 @@ function renderDashboard() {
 
   // 5. Updated Timestamp
   const now = new Date();
-  document.getElementById('localTimeDisplay').textContent = `Updated: ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  document.getElementById('localTimeDisplay').textContent = state.weatherData.demo ? 'Offline demo · Sample data' : `Updated: ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 
   // 6. Detailed Weather Metrics
   // Humidity
@@ -662,7 +692,10 @@ function hideError() {
 function updateActiveCityChip(cityName) {
   const chips = document.querySelectorAll('.city-chip');
   chips.forEach(chip => {
-    if (chip.dataset.city.toLowerCase() === cityName.toLowerCase()) {
+    const active = chip.dataset.city === cityName ||
+      (state.country === 'India' && chip.dataset.city === 'Delhi' && cityName === 'New Delhi');
+    chip.setAttribute('aria-pressed', String(active));
+    if (active) {
       chip.classList.add('active');
     } else {
       chip.classList.remove('active');
