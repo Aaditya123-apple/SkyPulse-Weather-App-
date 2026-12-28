@@ -521,7 +521,7 @@ async function loadWeather(cityName, selected) {
     renderDashboard();
     updateActiveCityChip(state.city);
     illustrate(weather.current);
-    showScene(scene || prepareScene(geo, request), request);
+    showScene(scene || prepareScene(geo, request), request, geo);
 
   } catch (err) {
     if (request !== latestRequest) return;
@@ -916,9 +916,9 @@ async function cityPhoto(geo, signal) {
 
   // Require both a matching article title and a nearby primary coordinate.
   if (!geo.name || /[|#:\n]/.test(geo.name + geo.region + geo.country)) return;
-  const titles = [geo.name, ...[geo.region, geo.country].filter(Boolean).map(s => geo.name + ', ' + s)];
+  const titles = [geo.name, geo.name.replace(/[’']+$/, ''), ...[geo.region, geo.country].filter(Boolean).map(s => geo.name + ', ' + s)];
   const pages = await wikiPages('en.wikipedia', {
-    titles: titles.join('|'), prop:'coordinates|pageimages', piprop:'name', pilicense:'free'
+    redirects:1, titles: [...new Set(titles)].join('|'), prop:'coordinates|pageimages', piprop:'name', pilicense:'free'
   }, signal);
   const page = pages.find(p => p.coordinates?.some(c => near(c.lat,c.lon,.08)) &&
     /\.jpe?g$/i.test(p.pageimage) && !/flag|logo|map_|coat_of_arms|portrait/i.test(p.pageimage));
@@ -939,7 +939,7 @@ async function cityPhoto(geo, signal) {
   for (const file of files) {
     const point = file.coordinates?.find(c => near(c.lat,c.lon,.018));
     if (!point || !/\.jpe?g$/i.test(file.title) ||
-        !/skyline|panorama|cityscape|landscape|aerial view|waterfront|harbour|mountain view/i.test(file.title)) continue;
+        !/skyline|panorama|cityscape|landscape|aerial view|waterfront|harbour|mountain view|village view|view of the town|riverfront|seafront|townscape|city centre|city center/i.test(file.title)) continue;
     const photo = licensedPhoto(file);
     if (photo) return [...photo, 'Nearby photo (' + point.lat.toFixed(5) + ', ' + point.lon.toFixed(5) + ') · '];
   }
@@ -1010,8 +1010,21 @@ async function prepareScene(geo, request) {
 }
 
 // Only called after the forecast for this request has rendered.
-async function showScene(pending, request) {
+async function showScene(pending, request, geo) {
+  const terrain = new AbortController();
+  const cancel = () => terrain.abort();
+  const signal = sceneController.signal;
+  signal.addEventListener('abort', cancel, {once:true});
+  // Give cached and fast photos priority. A slow Commons request cannot
+  // indefinitely postpone geographic coverage.
+  let timer;
+  const deadline = new Promise(resolve => { timer = setTimeout(resolve, 900); });
+  const first = await Promise.race([pending, deadline]);
+  clearTimeout(timer);
+  if (request !== latestRequest) return;
+  if (!first) showTerrain(geo, request, terrain.signal);
   const ready = await pending;
+  if (ready) cancel();
   if (!ready || request !== latestRequest) return;
   const {image, photo:[title, , artist, license, terms]} = ready;
   const credit = document.querySelector('.app-footer .photo-credit');
@@ -1024,11 +1037,68 @@ async function showScene(pending, request) {
     return a;
   };
   document.getElementById('weather-art')?.remove();
+  document.getElementById('regional-terrain')?.remove();
   credit.replaceChildren(ready.photo[5] || '', link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
     ' by ' + artist + ' · ', link(license,terms), ' · cropped to fit');
   document.body.prepend(image);
 }
 
+
+// NASA GIBS WMS 1.1.1, EPSG:4326 BBOX order west,south,east,north.
+// One regional image, or two pieces when crossing the antimeridian.
+async function showTerrain({lat, lon}, request, signal) {
+  if (![lat,lon].every(Number.isFinite) || Math.abs(lat)>90 || Math.abs(lon)>180) return;
+  const canvas = document.createElement('canvas');
+  canvas.id = 'regional-terrain';
+  canvas.setAttribute('aria-hidden','true');
+  const portrait = innerWidth < innerHeight;
+  const w = canvas.width = portrait ? 560 : 1024;
+  const h = canvas.height = portrait ? 840 : 640;
+  const halfHeight = h / 360;
+  const halfWidth = w / (360 * Math.max(.1, Math.cos(lat*Math.PI/180)));
+  const south = Math.max(-90,lat-halfHeight), north = Math.min(90,lat+halfHeight);
+  const west = lon-halfWidth, east = lon+halfWidth;
+  const y = Math.round((lat+halfHeight-north)*180);
+  const height = Math.round((north-south)*180);
+  const ctx = canvas.getContext('2d');
+  // Preserve the exact center even at a pole. Leave out-of-grid pixels dark.
+  const parts = west < -180 ? [[west+360,180],[-180,east]] :
+    east > 180 ? [[west,180],[-180,east-360]] : [[west,east]];
+  let x = 0;
+  try {
+    await Promise.all(parts.map(async ([left,right], i) => {
+      const offset = x;
+      const width = i === parts.length-1 ? w-x : Math.round(w*(right-left)/(2*halfWidth));
+      x += width;
+      if (!width) return;
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      const stop = () => img.removeAttribute('src');
+      signal.addEventListener('abort',stop,{once:true});
+      try {
+        img.src = 'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=BlueMarble_ShadedRelief_Bathymetry&STYLES=&SRS=EPSG:4326&FORMAT=image/jpeg' +
+          '&WIDTH=' + width + '&HEIGHT=' + height + '&BBOX=' +
+          [left,south,right,north].map(n=>n.toFixed(7)).join(',');
+        await img.decode();
+        ctx.drawImage(img,offset,y,width,height);
+      } finally {
+        signal.removeEventListener('abort',stop);
+      }
+    }));
+    if (signal.aborted || request !== latestRequest) return;
+    const source = document.createElement('a');
+    source.href = 'https://nasa-gibs.github.io/gibs-api-docs/#data-use-guidance-and-acknowledgements';
+    source.textContent = 'NASA GIBS · Blue Marble';
+    source.target = '_blank';
+    source.rel = 'noopener noreferrer';
+    source.title = "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).";
+    document.getElementById('weather-art')?.remove();
+    document.querySelector('.photo-credit').replaceChildren(
+      'Regional satellite imagery and shaded relief · centered at ' +
+      lat.toFixed(4) + ', ' + lon.toFixed(4) + ' · ', source, ' · archival imagery');
+    document.body.prepend(canvas);
+  } catch { /* Keep the labeled illustration if the map service fails. */ }
+}
 
 // Original landscape drawn in place, independent of photos or network access.
 function illustrate(current) {
@@ -1066,6 +1136,7 @@ function illustrate(current) {
     ${Array.from({length:72},(_,i)=>'<use href="#firTree" transform="translate('+(i%2 ? 1200 : 0)+' 0) scale('+(i%2 ? -1 : 1)+' 1) translate('+Math.floor(i/2)*17+' '+(445+i*3-(i*47)%79)+') scale(2.2)"/>').join('')}</g>
     ${marks}
   </svg>`;
+  document.getElementById('regional-terrain')?.remove();
   document.getElementById('city-scene')?.remove();
   document.getElementById('weather-art')?.remove();
   document.body.prepend(art);
@@ -1079,6 +1150,8 @@ function setupScene() {
   const style = document.createElement('style');
   style.textContent = `
     #weather-art {position:fixed;inset:0;pointer-events:none;filter:brightness(.45);opacity:.9}
+    #regional-terrain {position:fixed;inset:0;width:100%;height:100%;object-fit:cover;
+      pointer-events:none;filter:brightness(.58) saturate(1.15)}
     #city-scene {position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
       pointer-events:none; filter:brightness(.42) saturate(.9); opacity:.85}
     @media(prefers-reduced-motion:no-preference){#city-scene{animation:scene-in .18s ease-out}}
