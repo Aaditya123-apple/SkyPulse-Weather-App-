@@ -447,14 +447,23 @@ async function fetchCityCoordinates(cityName) {
 
 // Weather Forecast API Fetch
 async function fetchWeatherData(lat, lon, timezone = 'auto') {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=${encodeURIComponent(timezone)}`;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&timeformat=unixtime&past_days=1&hourly=temperature_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=${encodeURIComponent(timezone)}`;
   
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Weather telemetry server responded with status ${response.status}`);
   }
   
-  return await response.json();
+  const data = await response.json();
+  // A local midday anchor keeps calendar dates stable across offset changes.
+  const today = localStamp(data, data.current.time).slice(0,10);
+  const dates = data.daily.time.map(t => localStamp(data,t + 43200).slice(0,10));
+  const start = dates.findIndex(day => day > today);
+  data.daily.time = dates;
+  for (const key of Object.keys(data.daily)) {
+    data.daily[key] = start < 0 ? [] : data.daily[key].slice(start,start + 5);
+  }
+  return data;
 }
 
 // Main Weather Fetch Coordinator
@@ -623,6 +632,8 @@ function renderDashboard() {
 
   // 7. 5-Day Forecast Grid
   renderForecast(daily);
+  document.getElementById('relativeWeather').textContent = relativeWeather(state.weatherData);
+  renderComparison();
 }
 
 // Render 5-Day Forecast Cards
@@ -640,7 +651,7 @@ function renderForecast(daily) {
     const dateStr = daily.time[i];
     const dateObj = new Date(dateStr + 'T00:00:00');
     
-    let dayName = i === 0 ? 'Today' : daysOfWeek[dateObj.getDay()];
+    let dayName = state.weatherData.demo && i === 0 ? 'Today' : daysOfWeek[dateObj.getDay()];
     const formattedDate = `${monthNames[dateObj.getMonth()]} ${dateObj.getDate()}`;
     
     const weatherCode = daily.weather_code[i] || 0;
@@ -728,11 +739,12 @@ function setUnit(newUnit) {
 }
 
 // Event Listeners Setup
-function setupPlaces(input) {
-  const panel = document.querySelector('.place-panel');
-  const list = document.getElementById('places');
-  const hint = document.getElementById('placeHint');
-  const status = document.querySelector('.place-announcement');
+function setupPlaces(input, chooseCity = loadWeather) {
+  const root = input.closest('.place-search');
+  const panel = root.querySelector('.place-panel');
+  const list = root.querySelector('[role=listbox]');
+  const hint = panel.lastElementChild;
+  const status = root.querySelector('.place-announcement');
   let timer, request, matches = [], active = -1;
 
   function close() {
@@ -750,7 +762,7 @@ function setupPlaces(input) {
   function choose(place) {
     close();
     input.value = place.name;
-    loadWeather(place.name, place);
+    chooseCity(place.name, place);
   }
 
   function display(results, message) {
@@ -759,7 +771,7 @@ function setupPlaces(input) {
     status.textContent = message || results.length + ' places available. Use arrow keys and Enter to select.';
     results.forEach((place, index) => {
       const option = document.createElement('div');
-      option.id = 'place-' + index;
+      option.id = list.id + '-place-' + index;
       option.setAttribute('role', 'option');
       option.setAttribute('aria-selected', 'false');
       const title = document.createElement('strong');
@@ -975,7 +987,144 @@ function setupScene() {
   document.head.append(style);
 }
 
+
+function localStamp(weather, seconds) {
+  const fmt = new Intl.DateTimeFormat('sv-SE', {timeZone:weather.timezone,
+    year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  return fmt.format(seconds * 1000);
+}
+
+function relativeWeather(weather) {
+  if (!weather?.hourly || weather.demo) return '';
+  const now = weather.current.time;
+  const today = localStamp(weather, now);
+  const yesterday = new Date(Date.parse(today.slice(0,10) + 'T00:00Z') - 86400000).toISOString().slice(0,10);
+  const hours = weather.hourly.time;
+  const current = hours.findLastIndex(t => t <= now);
+  if (current < 0 || localStamp(weather,hours[current]).slice(0,13) !== today.slice(0,13)) return '';
+  const previous = hours.findLastIndex(t => localStamp(weather,t).slice(0,13) === yesterday + today.slice(10,13));
+  const temps = weather.hourly.temperature_2m;
+  if (![temps[current],temps[previous]].every(Number.isFinite)) return '';
+  const delta = temps[current] - temps[previous];
+  const f = state.unit === 'fahrenheit';
+  const amount = Math.round(Math.abs(delta) * (f ? 1.8 : 1) * 10) / 10;
+  if (!amount) return 'Same temperature as yesterday at this time';
+  return (delta > 0 ? '+' : '−') + amount + (f ? '°F' : '°C') +
+    (delta > 0 ? ' warmer' : ' cooler') + ' than yesterday at this time';
+}
+
+let otherCity, compareRequest = 0;
+function renderComparison() {
+  const box = document.querySelector('#cityPair');
+  box.replaceChildren();
+  if (!otherCity || !state.weatherData) return;
+  for (const [name, weather] of [[ [state.city,state.region,state.country].filter(Boolean).join(', '),state.weatherData],
+      [otherCity.name,otherCity.weather]]) {
+    const card = document.createElement('article');
+    const line = (tag, value) => {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      card.append(el);
+    };
+    line('h3', name);
+    if (weather.demo) {
+      line('p','Offline sample · live comparison unavailable');
+    } else {
+      const c = weather.current;
+      const temp = t => Number.isFinite(t) ? formatTemp(t) + (state.unit === 'fahrenheit' ? '°F' : '°C') : '—';
+      line('p',localStamp(weather,c.time) + ' local');
+      line('strong',temp(c.temperature_2m) + ' · ' + (WMO_CODES[c.weather_code]?.label || '—'));
+      line('p','Feels like ' + temp(c.apparent_temperature));
+      if (Number.isFinite(c.relative_humidity_2m)) line('p','Humidity ' + c.relative_humidity_2m + '%');
+      if (Number.isFinite(c.precipitation)) line('p','Precipitation ' + c.precipitation + ' mm');
+      line('small',relativeWeather(weather));
+    }
+    box.append(card);
+  }
+}
+
+function setupComparison() {
+  const delta = document.createElement('p');
+  delta.id = 'relativeWeather';
+  document.querySelector('.temp-condition-row').after(delta);
+  const area = document.createElement('section');
+  area.id = 'comparison';
+  area.innerHTML = `
+    <style>
+      #relativeWeather:not(:empty){margin:12px 0;color:#a9f3df;font-weight:700;font-size:1.05rem}
+      #comparison{position:relative;z-index:5}
+      #comparison button{border:1px solid #8fd8ff66;background:#112336;border-radius:24px;color:white;padding:10px 18px;cursor:pointer;font:inherit}
+      #comparison button:hover{background:#1a405c}
+      #compareBody{margin-top:12px}
+      #comparison form{padding-left:16px;background:#0b1728}
+      #comparison input{width:100%;color:white}
+      #compareMessage,#compareHint:not(:empty){padding:10px;color:#d6eeff}
+      #compareMessage:empty{display:none}
+      #cityPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+      #cityPair article{padding:20px;background:#091523ed;color:#dceafa;border:1px solid #ffffff26;border-radius:18px;overflow-wrap:anywhere;margin-top:12px}
+      #cityPair strong{display:block;font-size:1.35rem;color:white;margin:10px 0}
+      #cityPair small{color:#a9f3df}
+      @media(max-width:620px){#cityPair{grid-template-columns:1fr}}
+    </style>
+    <button id="compareToggle" aria-controls="compareBody" aria-expanded="false">Compare cities</button>
+    <div id="compareBody" hidden>
+      <div class="place-search">
+        <form class="search-box">
+          <input id="secondCity" role="combobox" aria-label="Second city" aria-expanded="false" aria-autocomplete="list" aria-controls="secondPlaces" autocomplete="off" placeholder="Search a second city">
+          <button>Compare</button>
+        </form>
+        <div class="place-panel" hidden>
+          <div id="secondPlaces" role="listbox" aria-label="Second city matches"></div>
+          <div id="compareHint"></div>
+        </div>
+        <div class="place-announcement" role="status"></div>
+      </div>
+      <p id="compareMessage" role="status"></p>
+      <div id="cityPair" aria-live="polite"></div>
+    </div>`;
+  document.querySelector('.search-section').after(area);
+  const input = area.querySelector('input');
+  const message = area.querySelector('#compareMessage');
+  const toggle = area.querySelector('#compareToggle');
+  const body = area.querySelector('#compareBody');
+  const close = setupPlaces(input, compare);
+  toggle.onclick = () => {
+    body.hidden = !body.hidden;
+    toggle.setAttribute('aria-expanded',String(!body.hidden));
+    toggle.textContent = body.hidden ? 'Compare cities' : 'Close comparison';
+    if (!body.hidden) return input.focus();
+    ++compareRequest;
+    close();
+    input.value = message.textContent = '';
+    otherCity = null;
+    renderComparison();
+  };
+  area.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    close();
+    if (input.value.trim()) compare(input.value.trim());
+  };
+  async function compare(query, selected) {
+    const token = ++compareRequest;
+    otherCity = null;
+    renderComparison();
+    message.textContent = 'Loading comparison…';
+    try {
+      const geo = selected || await fetchCityCoordinates(query);
+      if (token !== compareRequest) return;
+      const weather = await fetchWeatherData(geo.lat,geo.lon,geo.timezone);
+      if (token !== compareRequest) return;
+      otherCity = {name:[geo.name,geo.region,geo.country].filter(Boolean).join(', '),weather};
+      message.textContent = '';
+      renderComparison();
+    } catch {
+      if (token === compareRequest) message.textContent = 'Could not load that city. Try another search.';
+    }
+  }
+}
+
 function initApp() {
+  setupComparison();
   setupScene();
   const searchForm = document.getElementById('searchForm');
   const cityInput = document.getElementById('cityInput');
