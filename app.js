@@ -423,31 +423,31 @@ const FALLBACK_DATA = {
 };
 
 // Geocoding API Search
-async function fetchCityCoordinates(cityName) {
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityName)}&count=1&language=en&format=json`;
+async function findPlaces(cityName, count, signal) {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityName)}&count=${count}&language=en&format=json`;
   
-  const response = await fetch(url);
+  const response = await fetch(url, { signal });
   if (!response.ok) {
     throw new Error(`Geocoding server responded with status ${response.status}`);
   }
   
   const data = await response.json();
-  if (!data.results || data.results.length === 0) {
-    throw new Error(`No geographic match found for "${cityName}".`);
-  }
-  
-  const topResult = data.results[0];
-  return {
-    name: topResult.name,
-    country: topResult.country || '',
-    lat: topResult.latitude,
-    lon: topResult.longitude
-  };
+  return (data.results || []).filter(r => r.name && Number.isFinite(r.latitude) && Number.isFinite(r.longitude))
+    .map(r => ({
+      name: r.name, region: r.admin1 || r.admin2 || '', country: r.country || '',
+      lat: r.latitude, lon: r.longitude, timezone: r.timezone || 'auto'
+    }));
+}
+
+async function fetchCityCoordinates(cityName) {
+  const [place] = await findPlaces(cityName, 1);
+  if (!place) throw new Error('No geographic match found for "' + cityName + '".');
+  return place;
 }
 
 // Weather Forecast API Fetch
-async function fetchWeatherData(lat, lon) {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto`;
+async function fetchWeatherData(lat, lon, timezone = 'auto') {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=${encodeURIComponent(timezone)}`;
   
   const response = await fetch(url);
   if (!response.ok) {
@@ -459,7 +459,7 @@ async function fetchWeatherData(lat, lon) {
 
 // Main Weather Fetch Coordinator
 let latestRequest = 0;
-async function loadWeather(cityName) {
+async function loadWeather(cityName, selected) {
   const request = ++latestRequest;
   showLoading(true);
   hideError();
@@ -470,10 +470,10 @@ async function loadWeather(cityName) {
 
     try {
       // 1. Resolve City Coordinates
-      geo = FEATURED.find(city => city.name.toLowerCase() === cityName.trim().toLowerCase())
+      geo = selected || FEATURED.find(city => city.name.toLowerCase() === cityName.trim().toLowerCase())
         || await fetchCityCoordinates(cityName);
       // 2. Fetch Live Weather Data
-      weather = await fetchWeatherData(geo.lat, geo.lon);
+      weather = await fetchWeatherData(geo.lat, geo.lon, geo.timezone);
     } catch (networkErr) {
       console.warn('Network API fetch encountered an issue. Checking offline demo telemetry:', networkErr);
       
@@ -482,9 +482,10 @@ async function loadWeather(cityName) {
         k => k.toLowerCase() === cityName.trim().toLowerCase()
       );
 
-      if (matchedKey) {
+      const sample = FALLBACK_DATA[matchedKey];
+      if (sample && (!geo || (Math.abs(geo.lat - sample.lat) < 0.3 && Math.abs(geo.lon - sample.lon) < 0.3))) {
         const item = FALLBACK_DATA[matchedKey];
-        geo = { name: matchedKey, country: item.country, lat: item.lat, lon: item.lon };
+        geo = geo || { name: matchedKey, country: item.country, lat: item.lat, lon: item.lon };
         weather = { demo: true, current: item.current, daily: item.daily };
       } else {
         throw networkErr; // Rethrow to show clean error UI
@@ -495,11 +496,13 @@ async function loadWeather(cityName) {
     // Update state
     state.city = geo.name;
     state.country = geo.country;
+    state.region = geo.region;
     state.lat = geo.lat;
     state.lon = geo.lon;
     state.weatherData = weather;
 
     localStorage.setItem('skypulse_last_city', state.city);
+    localStorage.setItem('skypulse_place', JSON.stringify(geo));
 
     // Render Dashboard
     renderDashboard();
@@ -526,7 +529,7 @@ function renderDashboard() {
 
   // 1. Location & Badges
   document.getElementById('cityName').textContent = state.city;
-  document.getElementById('countryName').textContent = state.country || 'Global Coordinates';
+  document.getElementById('countryName').textContent = [state.region, state.country].filter(Boolean).join(', ') || 'Global Coordinates';
   
   const dayNightBadge = document.getElementById('dayNightBadge');
   dayNightBadge.textContent = isDay ? 'Day' : 'Night';
@@ -692,7 +695,10 @@ function hideError() {
 function updateActiveCityChip(cityName) {
   const chips = document.querySelectorAll('.city-chip');
   chips.forEach(chip => {
-    const active = chip.dataset.city === cityName ||
+    const preset = FALLBACK_DATA[chip.dataset.city];
+    const nearby = preset && Math.abs(state.lat - preset.lat) < 0.3 && Math.abs(state.lon - preset.lon) < 0.3;
+    const active = (nearby && (chip.dataset.city === cityName ||
+      (chip.dataset.city === 'New York' && cityName === 'New York City'))) ||
       (state.country === 'India' && chip.dataset.city === 'Delhi' && cityName === 'New Delhi');
     chip.setAttribute('aria-pressed', String(active));
     if (active) {
@@ -718,6 +724,103 @@ function setUnit(newUnit) {
 }
 
 // Event Listeners Setup
+function setupPlaces(input) {
+  const panel = document.querySelector('.place-panel');
+  const list = document.getElementById('places');
+  const hint = document.getElementById('placeHint');
+  const status = document.querySelector('.place-announcement');
+  let timer, request, matches = [], active = -1;
+
+  function close() {
+    clearTimeout(timer);
+    request?.abort();
+    matches = [];
+    active = -1;
+    panel.hidden = true;
+    list.replaceChildren();
+    hint.textContent = status.textContent = '';
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+
+  function choose(place) {
+    close();
+    input.value = place.name;
+    loadWeather(place.name, place);
+  }
+
+  function display(results, message) {
+    matches = results;
+    hint.textContent = message;
+    status.textContent = message || results.length + ' places available. Use arrow keys and Enter to select.';
+    results.forEach((place, index) => {
+      const option = document.createElement('div');
+      option.id = 'place-' + index;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      const title = document.createElement('strong');
+      title.textContent = place.name;
+      option.append(title, ...[place.region, place.country].filter(Boolean).map(s => ', ' + s));
+      option.addEventListener('mousedown', e => e.preventDefault());
+      option.addEventListener('click', () => choose(place));
+      list.append(option);
+    });
+    panel.hidden = false;
+    panel.scrollTop = 0;
+    input.setAttribute('aria-expanded', String(results.length > 0));
+  }
+
+  input.addEventListener('input', () => {
+    close();
+    const query = input.value.trim();
+    if (query.length < 2) return;
+    timer = setTimeout(async () => {
+      request = new AbortController();
+      const { signal } = request;
+      try {
+        const results = await findPlaces(query, 6, signal);
+        if (!signal.aborted) display(results, results.length ? '' : 'No matches. Try another spelling.');
+      } catch {
+        if (!signal.aborted) display([], 'Suggestions unavailable. Press Enter to search.');
+      }
+    }, 250);
+  });
+
+  input.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape' || e.key === 'Tab') return close();
+    if (!matches.length) return;
+    if (e.key === 'Enter' && active >= 0) {
+      e.preventDefault();
+      choose(matches[active]);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    e.preventDefault();
+    const count = matches.length;
+    active = e.key === 'ArrowDown' ? (active + 1) % count : (active <= 0 ? count - 1 : active - 1);
+    Array.from(list.children).forEach((el, i) => el.setAttribute('aria-selected', String(i === active)));
+    const selected = list.children[active];
+    input.setAttribute('aria-activedescendant', selected.id);
+    selected.scrollIntoView({ block: 'nearest' });
+  });
+
+  document.addEventListener('pointerdown', e => {
+    if (e.target !== input && !panel.contains(e.target)) close();
+  });
+  document.addEventListener('focusin', e => {
+    if (e.target !== input && !panel.contains(e.target)) close();
+  });
+  return close;
+}
+
+function savedPlace() {
+  try {
+    const place = JSON.parse(localStorage.getItem('skypulse_place'));
+    if (place?.name === state.city && Number.isFinite(place.lat) && Number.isFinite(place.lon)) return place;
+  } catch { /* Older sessions may only have the city name. */ }
+}
+
 function initApp() {
   const searchForm = document.getElementById('searchForm');
   const cityInput = document.getElementById('cityInput');
@@ -737,9 +840,12 @@ function initApp() {
     unitFahrenheit.classList.add('active');
   }
 
+  const closePlaces = setupPlaces(cityInput);
+
   // Search Submission
   searchForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    closePlaces();
     const query = cityInput.value.trim();
     if (query) {
       loadWeather(query);
@@ -752,6 +858,7 @@ function initApp() {
   });
 
   clearBtn.addEventListener('click', () => {
+    closePlaces();
     cityInput.value = '';
     clearBtn.classList.remove('visible');
     cityInput.focus();
@@ -763,6 +870,7 @@ function initApp() {
   // Quick Preset City Chips
   cityChips.forEach(chip => {
     chip.addEventListener('click', () => {
+      closePlaces();
       const city = chip.dataset.city;
       cityInput.value = city;
       clearBtn.classList.add('visible');
@@ -771,7 +879,7 @@ function initApp() {
   });
 
   // Initial Weather Load
-  loadWeather(state.city);
+  loadWeather(state.city, savedPlace());
 }
 
 // Run application on DOM ready

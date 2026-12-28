@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=places1" />
 </head>
 <body>
   <!-- Ambient background glow elements -->
@@ -39,6 +39,7 @@
 
     <!-- Search Section -->
     <section class="search-section" aria-label="City Search">
+      <div class="place-search">
       <form id="searchForm" class="search-box">
         <div class="search-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -52,7 +53,8 @@
           placeholder="Search any city worldwide (e.g., Tokyo, London, New York)..." 
           autocomplete="off" 
           spellcheck="false"
-          aria-label="Search city"
+          aria-label="Search city" role="combobox" aria-autocomplete="list"
+          aria-controls="places" aria-expanded="false" enterkeyhint="search"
         />
         <button type="button" id="clearBtn" class="clear-btn" title="Clear input" aria-label="Clear input">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -68,6 +70,12 @@
           </svg>
         </button>
       </form>
+      <div class="place-panel" hidden>
+        <div id="places" role="listbox" aria-label="Matching places"></div>
+        <div id="placeHint"></div>
+      </div>
+      <div class="place-announcement" role="status" aria-live="polite"></div>
+      </div>
 
       <!-- Quick Preset City Chips -->
       <div class="quick-cities" aria-label="Popular cities">
@@ -327,6 +335,6 @@
     </footer>
   </div>
 
-  <script src="app.js?v=mumbai-delhi"></script>
+  <script src="app.js?v=places1"></script>
 </body>
 </html>
