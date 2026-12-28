@@ -478,12 +478,14 @@ async function loadWeather(cityName, selected) {
 
   try {
     let geo;
-    let weather;
+    let weather, scene;
 
     try {
       // 1. Resolve City Coordinates
       geo = selected || FEATURED.find(city => city.name.toLowerCase() === cityName.trim().toLowerCase())
         || await fetchCityCoordinates(cityName);
+      if (request !== latestRequest) return;
+      scene = prepareScene(geo, request);
       // 2. Fetch Live Weather Data
       weather = await fetchWeatherData(geo.lat, geo.lon, geo.timezone);
     } catch (networkErr) {
@@ -519,10 +521,11 @@ async function loadWeather(cityName, selected) {
     // Render Dashboard
     renderDashboard();
     updateActiveCityChip(state.city);
-    showScene(geo, request);
+    showScene(scene || prepareScene(geo, request), request);
 
   } catch (err) {
     if (request !== latestRequest) return;
+    sceneController?.abort();
     showError('Unable to Load Weather', err.message || 'Please verify the city name and try again.');
   } finally {
     if (request === latestRequest) showLoading(false);
@@ -936,38 +939,72 @@ async function cityPhoto(geo, signal) {
   return [file.title.slice(5), info.thumburl, artist, license, link];
 }
 
+// Retain only verified results in this tab. Keep decoded image memory bounded.
+const photoCache = new Map();
+const imageCache = new Map();
+function remember(cache, key, value, limit) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
 let sceneController;
-async function showScene(geo, request) {
-  sceneController?.abort();
+async function prepareScene(geo, request) {
   sceneController = new AbortController();
   const {signal} = sceneController;
-  const credit = document.querySelector('.app-footer .photo-credit');
-  credit.replaceChildren();
-  document.getElementById('city-scene')?.remove();
   try {
-    const photo = await cityPhoto(geo, signal);
-    if (!photo || request !== latestRequest) return;
-    const [title, url, artist, license, terms] = photo;
+    const key = JSON.stringify([geo.lat, geo.lon, geo.name, geo.region, geo.country]);
+    const photo = photoCache.get(key) || await cityPhoto(geo, signal);
+    if (!photo || signal.aborted || request !== latestRequest) return;
+    const url = photo[1];
     if (!/^https:\/\/(thumb|upload)\.wikimedia\.org\/wikipedia\/commons\//.test(url)) return;
-    const image = new Image();
-    image.alt = '';
-    image.id = 'city-scene';
-    image.referrerPolicy = 'no-referrer';
-    image.src = url;
-    await image.decode();
+    const compact = innerWidth <= 740 || navigator.connection?.saveData;
+    const src = compact ? url.replace('/1280px-', '/960px-') : url;
+    const image = imageCache.get(src) || new Image();
+    if (!image.src) {
+      image.alt = '';
+      image.id = 'city-scene';
+      image.referrerPolicy = 'no-referrer';
+      image.decoding = 'async';
+      image.src = src;
+    }
+    const cancel = () => { if (!image.complete) image.removeAttribute('src'); };
+    signal.addEventListener('abort', cancel, {once:true});
+    try {
+      try {
+        await image.decode();
+      } catch {
+        if (signal.aborted || src === url) return;
+        image.src = url;
+        await image.decode();
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
     if (signal.aborted || request !== latestRequest) return;
-    const link = (label, href) => {
-      const a = document.createElement('a');
-      a.textContent = label;
-      a.href = href;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      return a;
-    };
-    credit.append(link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
-      ' by ' + artist + ' · ', link(license,terms), ' · cropped to fit');
-    document.body.prepend(image);
-  } catch { /* Weather remains usable without a photograph. */ }
+    remember(photoCache, key, photo, 24);
+    remember(imageCache, src, image, 4);
+    return {image, photo};
+  } catch { /* Missing scenery never blocks weather. */ }
+}
+
+// Only called after the forecast for this request has rendered.
+async function showScene(pending, request) {
+  const ready = await pending;
+  if (!ready || request !== latestRequest) return;
+  const {image, photo:[title, , artist, license, terms]} = ready;
+  const credit = document.querySelector('.app-footer .photo-credit');
+  const link = (label, href) => {
+    const a = document.createElement('a');
+    a.textContent = label;
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  };
+  credit.append(link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
+    ' by ' + artist + ' · ', link(license,terms), ' · cropped to fit');
+  document.body.prepend(image);
 }
 
 function setupScene() {
@@ -978,8 +1015,8 @@ function setupScene() {
   style.textContent = `
     #city-scene {position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
       pointer-events:none; filter:brightness(.42) saturate(.9); opacity:.85}
-    @media(prefers-reduced-motion:no-preference){#city-scene{animation:scene-in .65s ease-out}}
-    @keyframes scene-in{from{opacity:0}}
+    @media(prefers-reduced-motion:no-preference){#city-scene{animation:scene-in .18s ease-out}}
+    @keyframes scene-in{from{opacity:.38}}
     .photo-credit{color:#eee;font-size:.8rem;overflow-wrap:anywhere}
     .photo-credit a{color:#b7eaff;text-decoration:underline}
     .photo-credit:empty{display:none}
