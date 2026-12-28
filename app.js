@@ -461,6 +461,9 @@ async function fetchWeatherData(lat, lon, timezone = 'auto') {
 let latestRequest = 0;
 async function loadWeather(cityName, selected) {
   const request = ++latestRequest;
+  sceneController?.abort();
+  document.getElementById('city-scene')?.remove();
+  document.querySelector('.photo-credit')?.replaceChildren();
   showLoading(true);
   hideError();
 
@@ -507,6 +510,7 @@ async function loadWeather(cityName, selected) {
     // Render Dashboard
     renderDashboard();
     updateActiveCityChip(state.city);
+    showScene(geo, request);
 
   } catch (err) {
     if (request !== latestRequest) return;
@@ -821,7 +825,158 @@ function savedPlace() {
   } catch { /* Older sessions may only have the city name. */ }
 }
 
+
+// Commons file, thumbnail, creator, license and license URL
+const scenes = {
+  "Sydney": [
+    "Sydney opera house side view.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/38/Sydney_opera_house_side_view.jpg/1280px-Sydney_opera_house_side_view.jpg",
+    "Mfield, Matthew Field, http://www.photography.mattfield.com",
+    "CC BY-SA 3.0",
+    "https://creativecommons.org/licenses/by-sa/3.0"
+  ],
+  "Mumbai": [
+    "Bandra-Worli Sealink 21.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/Bandra-Worli_Sealink_21.jpg/1280px-Bandra-Worli_Sealink_21.jpg",
+    "Devansh15",
+    "CC BY-SA 4.0",
+    "https://creativecommons.org/licenses/by-sa/4.0"
+  ],
+  "Delhi": [
+    "Delhi fort.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2a/Delhi_fort.jpg/1280px-Delhi_fort.jpg",
+    "PerSona77",
+    "CC BY-SA 3.0",
+    "https://creativecommons.org/licenses/by-sa/3.0"
+  ],
+  "Paris": [
+    "La Tour Eiffel vue de la Tour Saint-Jacques, Paris ao\u00fbt 2014 (2).jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4b/La_Tour_Eiffel_vue_de_la_Tour_Saint-Jacques%2C_Paris_ao%C3%BBt_2014_%282%29.jpg/1280px-La_Tour_Eiffel_vue_de_la_Tour_Saint-Jacques%2C_Paris_ao%C3%BBt_2014_%282%29.jpg",
+    "Yann Caradec from Paris, France",
+    "CC BY-SA 2.0",
+    "https://creativecommons.org/licenses/by-sa/2.0"
+  ],
+  "London": [
+    "Tower Bridge at Dawn.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/59/Tower_Bridge_at_Dawn.jpg/1280px-Tower_Bridge_at_Dawn.jpg",
+    "Fuzzypiggy",
+    "CC BY-SA 3.0",
+    "https://creativecommons.org/licenses/by-sa/3.0"
+  ],
+  "Dubai": [
+    "Dubai Marina Skyline.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e6/Dubai_Marina_Skyline.jpg/1280px-Dubai_Marina_Skyline.jpg",
+    "Norlando Pobre",
+    "CC BY 2.0",
+    "https://creativecommons.org/licenses/by/2.0"
+  ],
+  "New York": [
+    "View of Empire State Building from Rockefeller Center New York City dllu (cropped).jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7a/View_of_Empire_State_Building_from_Rockefeller_Center_New_York_City_dllu_%28cropped%29.jpg/1280px-View_of_Empire_State_Building_from_Rockefeller_Center_New_York_City_dllu_%28cropped%29.jpg",
+    "Dllu",
+    "CC BY-SA 4.0",
+    "https://creativecommons.org/licenses/by-sa/4.0"
+  ],
+  "Tokyo": [
+    "Shibuya Crossing, Aerial.jpg",
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/88/Shibuya_Crossing%2C_Aerial.jpg/1280px-Shibuya_Crossing%2C_Aerial.jpg",
+    "David Kernan",
+    "CC BY 4.0",
+    "https://creativecommons.org/licenses/by/4.0"
+  ]
+};
+
+async function wikiPages(host, params, signal) {
+  const query = new URLSearchParams({ action:'query', format:'json', formatversion:2, origin:'*', ...params });
+  const response = await fetch('https://' + host + '.org/w/api.php?' + query, {signal});
+  return (await response.json()).query.pages;
+}
+
+async function cityPhoto(geo, signal) {
+  const name = ({'New York City':'New York','New Delhi':'Delhi'})[geo.name] || geo.name;
+  const near = (lat, lon, limit) => Math.hypot(lat - geo.lat,
+    (lon - geo.lon) * Math.cos(geo.lat * Math.PI / 180)) < limit;
+  const preset = FALLBACK_DATA[name];
+  if (Object.hasOwn(scenes, name) && near(preset.lat, preset.lon, .24)) return scenes[name];
+
+  // Require both a matching article title and a nearby primary coordinate.
+  if (!geo.name || /[|#:\n]/.test(geo.name + geo.region + geo.country)) return;
+  const titles = [geo.name, ...[geo.region, geo.country].filter(Boolean).map(s => geo.name + ', ' + s)];
+  const pages = await wikiPages('en.wikipedia', {
+    titles: titles.join('|'), prop:'coordinates|pageimages', piprop:'name', pilicense:'free'
+  }, signal);
+  const page = pages.find(p => p.coordinates?.some(c => near(c.lat,c.lon,.08)) &&
+    /\.jpe?g$/i.test(p.pageimage) && !/flag|logo|map_|coat_of_arms|portrait/i.test(p.pageimage));
+  if (!page) return;
+  const [file] = await wikiPages('commons.wikimedia', {
+    titles:'File:' + page.pageimage, prop:'imageinfo', iiprop:'url|size|extmetadata',
+    iiurlwidth:1280, iiextmetadatafilter:'Artist|LicenseShortName|LicenseUrl|Attribution'
+  }, signal);
+  const info = file.imageinfo[0];
+  if (info.width < 960 || info.width < info.height * 1.2) return;
+  const m = info.extmetadata;
+  const license = m.LicenseShortName.value;
+  if (!/^CC BY(-SA)? [1-4]\.0$|^CC BY(-SA)? 2\.5$/.test(license)) return;
+  const link = 'https://creativecommons.org/licenses/' + license.slice(3).toLowerCase().replace(' ','/');
+  if (m.LicenseUrl.value.replace(/^http:/,'https:').replace(/\/$/,'') !== link) return;
+  const artist = (m.Attribution || m.Artist).value.replace(/<[^>]*>/g,'').replaceAll('&amp;', '&').trim();
+  if (!artist || artist.length > 150 || /unknown/i.test(artist)) return;
+  return [file.title.slice(5), info.thumburl, artist, license, link];
+}
+
+let sceneController;
+async function showScene(geo, request) {
+  sceneController?.abort();
+  sceneController = new AbortController();
+  const {signal} = sceneController;
+  const credit = document.querySelector('.app-footer .photo-credit');
+  credit.replaceChildren();
+  document.getElementById('city-scene')?.remove();
+  try {
+    const photo = await cityPhoto(geo, signal);
+    if (!photo || request !== latestRequest) return;
+    const [title, url, artist, license, terms] = photo;
+    if (!/^https:\/\/(thumb|upload)\.wikimedia\.org\/wikipedia\/commons\//.test(url)) return;
+    const image = new Image();
+    image.alt = '';
+    image.id = 'city-scene';
+    image.referrerPolicy = 'no-referrer';
+    image.src = url;
+    await image.decode();
+    if (signal.aborted || request !== latestRequest) return;
+    const link = (label, href) => {
+      const a = document.createElement('a');
+      a.textContent = label;
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      return a;
+    };
+    credit.append(link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
+      ' by ' + artist + ' · ', link(license,terms), ' · cropped to fit');
+    document.body.prepend(image);
+  } catch { /* Weather remains usable without a photograph. */ }
+}
+
+function setupScene() {
+  const credit = document.createElement('p');
+  credit.className = 'photo-credit';
+  document.querySelector('.app-footer').append(credit);
+  const style = document.createElement('style');
+  style.textContent = `
+    #city-scene {position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
+      pointer-events:none; filter:brightness(.42) saturate(.9); opacity:.85}
+    @media(prefers-reduced-motion:no-preference){#city-scene{animation:scene-in .65s ease-out}}
+    @keyframes scene-in{from{opacity:0}}
+    .photo-credit{color:#eee;font-size:.8rem;overflow-wrap:anywhere}
+    .photo-credit a{color:#b7eaff;text-decoration:underline}
+    .photo-credit:empty{display:none}
+  `;
+  document.head.append(style);
+}
+
 function initApp() {
+  setupScene();
   const searchForm = document.getElementById('searchForm');
   const cityInput = document.getElementById('cityInput');
   const clearBtn = document.getElementById('clearBtn');
