@@ -72,12 +72,8 @@
       <!-- Quick Preset City Chips -->
       <div class="quick-cities" aria-label="Popular cities">
         <span class="quick-label">Popular:</span>
-        <button class="city-chip" data-city="London">London</button>
-        <button class="city-chip" data-city="New York">New York</button>
-        <button class="city-chip" data-city="Tokyo">Tokyo</button>
-        <button class="city-chip" data-city="Paris">Paris</button>
-        <button class="city-chip" data-city="Sydney">Sydney</button>
-        <button class="city-chip" data-city="Dubai">Dubai</button>
+        <button class="city-chip" data-city="Mumbai">Mumbai</button>
+        <button class="city-chip" data-city="Delhi">Delhi</button>
       </div>
     </section>
 
@@ -121,8 +117,8 @@
               </svg>
             </div>
             <div>
-              <h2 id="cityName" class="city-title">London</h2>
-              <p id="countryName" class="country-subtitle">United Kingdom</p>
+              <h2 id="cityName" class="city-title">Mumbai</h2>
+              <p id="countryName" class="country-subtitle">India</p>
             </div>
             <span id="dayNightBadge" class="day-night-badge">Day</span>
           </div>
@@ -146,7 +142,7 @@
               <span id="highLowTemp">21° / 12°</span>
             </div>
             <div class="updated-pill">
-              <span id="localTimeDisplay">Updated just now</span>
+              <span id="localTimeDisplay">Awaiting weather data</span>
             </div>
           </div>
         </div>
@@ -320,11 +316,11 @@
 
     <!-- Footer -->
     <footer class="app-footer">
-      <p>Data provided in real-time by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> (No API Key Required)</p>
+      <p>Weather source: <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> (No API Key Required)</p>
       <p class="footer-credit">SkyPulse Weather App • Crafted with HTML5, CSS3 & Modern JS</p>
     </footer>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=mumbai-delhi"></script>
 </body>
 </html>
