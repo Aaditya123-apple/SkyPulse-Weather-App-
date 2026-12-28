@@ -471,8 +471,7 @@ let latestRequest = 0;
 async function loadWeather(cityName, selected) {
   const request = ++latestRequest;
   sceneController?.abort();
-  document.getElementById('city-scene')?.remove();
-  document.querySelector('.photo-credit')?.replaceChildren();
+
   showLoading(true);
   hideError();
 
@@ -521,6 +520,7 @@ async function loadWeather(cityName, selected) {
     // Render Dashboard
     renderDashboard();
     updateActiveCityChip(state.city);
+    illustrate(weather.current);
     showScene(scene || prepareScene(geo, request), request);
 
   } catch (err) {
@@ -904,7 +904,7 @@ const scenes = {
 async function wikiPages(host, params, signal) {
   const query = new URLSearchParams({ action:'query', format:'json', formatversion:2, origin:'*', ...params });
   const response = await fetch('https://' + host + '.org/w/api.php?' + query, {signal});
-  return (await response.json()).query.pages;
+  return (await response.json()).query?.pages || [];
 }
 
 async function cityPhoto(geo, signal) {
@@ -922,12 +922,33 @@ async function cityPhoto(geo, signal) {
   }, signal);
   const page = pages.find(p => p.coordinates?.some(c => near(c.lat,c.lon,.08)) &&
     /\.jpe?g$/i.test(p.pageimage) && !/flag|logo|map_|coat_of_arms|portrait/i.test(p.pageimage));
-  if (!page) return;
-  const [file] = await wikiPages('commons.wikimedia', {
-    titles:'File:' + page.pageimage, prop:'imageinfo', iiprop:'url|size|extmetadata',
-    iiurlwidth:1280, iiextmetadatafilter:'Artist|LicenseShortName|LicenseUrl|Attribution'
+  const fields = {iiprop:'url|size|extmetadata', iiurlwidth:1280,
+    iiextmetadatafilter:'Artist|LicenseShortName|LicenseUrl|Attribution'};
+  if (page) {
+    const [file] = await wikiPages('commons.wikimedia', {
+      ...fields, titles:'File:' + page.pageimage, prop:'imageinfo'
+    }, signal);
+    const exact = licensedPhoto(file);
+    if (exact) return exact;
+  }
+  // One bounded Commons query. Only accept geotagged views, never a name alone.
+  const files = await wikiPages('commons.wikimedia', {
+    ...fields, generator:'geosearch', ggscoord:geo.lat + '|' + geo.lon,
+    ggsnamespace:6, ggsradius:2000, ggslimit:10, prop:'coordinates|imageinfo'
   }, signal);
-  const info = file.imageinfo[0];
+  for (const file of files) {
+    const point = file.coordinates?.find(c => near(c.lat,c.lon,.018));
+    if (!point || !/\.jpe?g$/i.test(file.title) ||
+        !/skyline|panorama|cityscape|landscape|aerial view|waterfront|harbour|mountain view/i.test(file.title)) continue;
+    const photo = licensedPhoto(file);
+    if (photo) return [...photo, 'Nearby photo (' + point.lat.toFixed(5) + ', ' + point.lon.toFixed(5) + ') · '];
+  }
+}
+
+function licensedPhoto(file) {
+  const info = file?.imageinfo?.[0];
+  if (!info?.extmetadata?.LicenseShortName || !info.extmetadata.LicenseUrl ||
+      !(info.extmetadata.Attribution || info.extmetadata.Artist)) return;
   if (info.width < 960 || info.width < info.height * 1.2) return;
   const m = info.extmetadata;
   const license = m.LicenseShortName.value;
@@ -1002,9 +1023,53 @@ async function showScene(pending, request) {
     a.rel = 'noopener noreferrer';
     return a;
   };
-  credit.append(link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
+  document.getElementById('weather-art')?.remove();
+  credit.replaceChildren(ready.photo[5] || '', link(title,'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(title)),
     ' by ' + artist + ' · ', link(license,terms), ' · cropped to fit');
   document.body.prepend(image);
+}
+
+
+// Original landscape drawn in place, independent of photos or network access.
+function illustrate(current) {
+  const day = !!current.is_day;
+  const wet = current.weather_code >= 51;
+  const sky = !day ? ['#090e2e','#33458a','#b179a9'] :
+    wet ? ['#15283e','#618499','#dbbcae'] : ['#0c3963','#57bbe6','#ffbf80'];
+  const marks = Array.from({length:90}, (_,i) => {
+    const x = (i*173)%1200, y = (i*97)% (wet ? 700 : 330);
+    return wet ? '<path d="M'+x+' '+y+'l-7 19" stroke="#cef4ff" opacity=".38"/>' :
+      day ? '' : '<circle cx="'+x+'" cy="'+y+'" r="'+(i%3+1)/2+'" fill="white"/>';
+  }).join('');
+  const art = document.createElement('div');
+  art.id = 'weather-art';
+  art.setAttribute('aria-hidden','true');
+  art.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <linearGradient id="horizonSky" x2="0" y2="1">
+        <stop stop-color="${sky[0]}"/><stop offset=".43" stop-color="${sky[1]}"/>
+        <stop offset=".66" stop-color="${sky[2]}"/><stop offset="1" stop-color="#093b60"/>
+      </linearGradient>
+      <radialGradient id="sunGlow"><stop stop-color="#fff5bc" stop-opacity=".78"/><stop offset="1" stop-color="#ffd4a2" stop-opacity="0"/></radialGradient>
+      <path id="firTree" d="M0 0l-9 23h5l-12 22h7l-15 25h48L9 45h7L4 23h5Z"/>
+    </defs>
+    <rect width="1200" height="800" fill="url(#horizonSky)"/>
+    <g opacity="${wet ? .28 : 1}"><circle cx="708" cy="174" r="175" fill="url(#sunGlow)"/>
+    <circle cx="708" cy="174" r="${day ? 54 : 36}" fill="${day ? '#fff3be' : '#e5faff'}"/></g>
+    <path fill="#d3ecff" opacity="${wet ? .48 : .26}" d="M0 145Q85 61 181 133Q259 98 322 173Q444 159 594 210L0 189ZM1200 115Q1090 80 1020 166Q884 135 832 214L643 238L1200 229Z"/>
+    <path fill="#546c91" d="M0 320L215 212L368 367L514 242L610 342L768 279L872 363L1055 180L1200 310V515H0Z"/>
+    <path fill="#d6ebf3" d="M427 317L514 242L579 310L530 283L507 311L491 288ZM935 300L1055 180L1140 256L1064 222L1030 269L1022 244Z"/>
+    <path fill="#245378" d="M0 243L230 418L367 324L605 490L868 337L994 383L1200 279V521H0Z"/>
+    <path fill="#123850" d="M0 372Q374 398 547 532L0 564ZM1200 348Q850 401 692 521L1200 578Z"/>
+    <path stroke="#fff0c5" opacity=".58" stroke-width="3" d="M657 536h93m-118 13h74m-41 13h133m-184 22h99m-44 26h107m-184 24h158"/>
+    <g fill="#071f33"><path d="M0 510Q435 559 694 800H0ZM1200 537Q887 549 539 800H1200Z"/>
+    ${Array.from({length:72},(_,i)=>'<use href="#firTree" transform="translate('+(i%2 ? 1200 : 0)+' 0) scale('+(i%2 ? -1 : 1)+' 1) translate('+Math.floor(i/2)*17+' '+(445+i*3-(i*47)%79)+') scale(2.2)"/>').join('')}</g>
+    ${marks}
+  </svg>`;
+  document.getElementById('city-scene')?.remove();
+  document.getElementById('weather-art')?.remove();
+  document.body.prepend(art);
+  document.querySelector('.photo-credit').textContent = 'Weather illustration';
 }
 
 function setupScene() {
@@ -1013,6 +1078,7 @@ function setupScene() {
   document.querySelector('.app-footer').append(credit);
   const style = document.createElement('style');
   style.textContent = `
+    #weather-art {position:fixed;inset:0;pointer-events:none;filter:brightness(.45);opacity:.9}
     #city-scene {position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
       pointer-events:none; filter:brightness(.42) saturate(.9); opacity:.85}
     @media(prefers-reduced-motion:no-preference){#city-scene{animation:scene-in .18s ease-out}}
