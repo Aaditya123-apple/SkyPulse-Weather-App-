@@ -447,7 +447,7 @@ async function fetchCityCoordinates(cityName) {
 
 // Weather Forecast API Fetch
 async function fetchWeatherData(lat, lon, timezone = 'auto') {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&timeformat=unixtime&past_days=1&hourly=temperature_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=${encodeURIComponent(timezone)}`;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&timeformat=unixtime&past_days=1&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,precipitation,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index&daily=sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=${encodeURIComponent(timezone)}`;
   
   const response = await fetch(url);
   if (!response.ok) {
@@ -459,6 +459,8 @@ async function fetchWeatherData(lat, lon, timezone = 'auto') {
   const today = localStamp(data, data.current.time).slice(0,10);
   const dates = data.daily.time.map(t => localStamp(data,t + 43200).slice(0,10));
   const start = dates.findIndex(day => day > today);
+  const index = dates.indexOf(today);
+  data.today = Object.fromEntries(Object.entries(data.daily).map(([key,values])=>[key,values[index]]));
   data.daily.time = dates;
   for (const key of Object.keys(data.daily)) {
     data.daily[key] = start < 0 ? [] : data.daily[key].slice(start,start + 5);
@@ -513,6 +515,7 @@ async function loadWeather(cityName, selected) {
     state.lat = geo.lat;
     state.lon = geo.lon;
     state.weatherData = weather;
+    resetHours(weather);
 
     localStorage.setItem('skypulse_last_city', state.city);
     localStorage.setItem('skypulse_place', JSON.stringify(geo));
@@ -533,10 +536,10 @@ async function loadWeather(cityName, selected) {
 }
 
 // Render Complete UI Dashboard
-function renderDashboard() {
+function renderDashboard(scrubbing = false) {
   if (!state.weatherData || !state.weatherData.current) return;
 
-  const current = state.weatherData.current;
+  const current = preview || state.weatherData.current;
   const daily = state.weatherData.daily;
   const isDay = current.is_day === 1;
   const code = current.weather_code || 0;
@@ -561,18 +564,14 @@ function renderDashboard() {
   document.getElementById('feelsLikeTemp').textContent = `${formatTemp(current.apparent_temperature)}${currentUnitSymbol}`;
 
   // 3. Daily High/Low for Hero Card
-  if (daily && daily.temperature_2m_max && daily.temperature_2m_min) {
-    const todayMax = formatTemp(daily.temperature_2m_max[0]);
-    const todayMin = formatTemp(daily.temperature_2m_min[0]);
-    document.getElementById('highLowTemp').textContent = `${todayMax}° / ${todayMin}°`;
-  }
+  const today = state.weatherData.today;
+  const degree = n => Number.isFinite(n) ? formatTemp(n)+'°' : '—';
+  byId('highLowTemp').textContent = degree(today?.temperature_2m_max)+' / '+degree(today?.temperature_2m_min);
 
   // 4. Hero Visual Icon
   document.getElementById('weatherVisual').innerHTML = getWeatherSVG(iconKey, true);
 
-  // 5. Updated Timestamp
-  const now = new Date();
-  document.getElementById('localTimeDisplay').textContent = state.weatherData.demo ? 'Offline demo · Sample data' : `Updated: ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  paintTime(state.weatherData,current);
 
   // 6. Detailed Weather Metrics
   // Humidity
@@ -617,9 +616,8 @@ function renderDashboard() {
   // Precipitation
   const precip = current.precipitation !== undefined ? current.precipitation : 0;
   document.getElementById('precipitationValue').textContent = Number(precip).toFixed(1);
-  if (daily && daily.precipitation_probability_max) {
-    document.getElementById('precipProb').textContent = `${daily.precipitation_probability_max[0] || 0}% chance today`;
-  }
+  const chance = today?.precipitation_probability_max;
+  byId('precipProb').textContent = Number.isFinite(chance) ? chance+'% chance today' : '—';
 
   // Pressure
   const pressure = Math.round(current.surface_pressure || 1013);
@@ -634,9 +632,9 @@ function renderDashboard() {
   document.getElementById('dayCycleDesc').textContent = isDay ? 'Sun is above horizon' : 'Sun is below horizon';
 
   // 7. 5-Day Forecast Grid
-  renderForecast(daily);
-  document.getElementById('relativeWeather').textContent = relativeWeather(state.weatherData);
-  renderComparison();
+  if (!scrubbing) renderForecast(daily);
+  document.getElementById('relativeWeather').textContent = relativeWeather({...state.weatherData,current});
+  if (!scrubbing) renderComparison();
 }
 
 // Render 5-Day Forecast Cards
@@ -1178,7 +1176,7 @@ function relativeWeather(weather) {
   const hours = weather.hourly.time;
   const current = hours.findLastIndex(t => t <= now);
   if (current < 0 || localStamp(weather,hours[current]).slice(0,13) !== today.slice(0,13)) return '';
-  const previous = hours.findLastIndex(t => localStamp(weather,t).slice(0,13) === yesterday + today.slice(10,13));
+  const previous = hours.findLastIndex(t => Math.abs(t-now+86400)<10800 && localStamp(weather,t).slice(0,13) === yesterday + today.slice(10,13));
   const temps = weather.hourly.temperature_2m;
   if (![temps[current],temps[previous]].every(Number.isFinite)) return '';
   const delta = temps[current] - temps[previous];
@@ -1208,7 +1206,7 @@ function renderComparison() {
     } else {
       const c = weather.current;
       const temp = t => Number.isFinite(t) ? formatTemp(t) + (state.unit === 'fahrenheit' ? '°F' : '°C') : '—';
-      line('p',localStamp(weather,c.time) + ' local');
+      line('p','Live · ' + localStamp(weather,c.time) + ' local');
       line('strong',temp(c.temperature_2m) + ' · ' + (WMO_CODES[c.weather_code]?.label || '—'));
       line('p','Feels like ' + temp(c.apparent_temperature));
       if (Number.isFinite(c.relative_humidity_2m)) line('p','Humidity ' + c.relative_humidity_2m + '%');
@@ -1299,7 +1297,157 @@ function setupComparison() {
   }
 }
 
+
+const byId = id => document.getElementById(id);
+let preview = null, hours = [], light;
+function setupTime() {
+  const panel = document.createElement('section');
+  panel.id = 'timeline';
+  panel.innerHTML = `
+    <style>
+      #timeline{grid-column:1/-1;border-radius:22px;padding:16px 20px;color:white;border:1px solid #ffffff30;background:#0c1b32ed}
+      #timeline header,#timeline footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+      #timeline header label{font-weight:800;font-size:1.04rem}
+      #timeReadout{font-size:.89rem;color:#c8ebff;margin-right:auto}
+      #timeline button{font:inherit;font-weight:700;font-size:.84rem;cursor:pointer;min-height:42px;padding:0 16px;border-radius:25px;border:1px solid #ffffff44;background:#ffffff0e;color:white}
+      #timeline #story{background:#b6f4ec;color:#08243a}
+      #timeline button:disabled{opacity:.55;cursor:default}
+      #hour{appearance:none;width:100%;display:block;height:42px;margin:3px 0;background:linear-gradient(90deg,#635aae,#ef9396 25%,#ffdc8a 34%,#73deff 50%,#ffc174 68%,#cb739c 79%,#6052ad) center/100% 8px no-repeat;cursor:pointer}
+      #hour::-webkit-slider-thumb{appearance:none;width:23px;height:23px;border-radius:50%;background:white;border:4px solid #234264;box-shadow:0 0 0 2px white}
+      #timeline footer{justify-content:space-between;color:#c4d4ea;font-size:.78rem}
+      #timeline :focus-visible{outline:3px solid #80eaff;outline-offset:3px}
+      #skyLight::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,#14144033,#fe7e502e);opacity:var(--sunset)}
+      #skyLight{position:fixed;inset:0;pointer-events:none;z-index:0}
+      .app-container :is(.hero-card,.metric-card,.forecast-card,#timeline){box-shadow:var(--cast),inset 0 1px 0 var(--rim);background-image:linear-gradient(var(--angle),var(--wash),transparent 85%)}
+      @media(prefers-reduced-motion:no-preference){
+        .app-container :is(.hero-card,.metric-card,.forecast-card,#timeline){transition:box-shadow .26s,transform .2s}
+        #skyLight::after{transition:opacity .35s}
+        #skyLight>div{transition:transform .32s ease-out,background-color .3s}
+      }
+      @media(max-width:620px){#timeline{padding:14px}#timeReadout{flex-basis:100%}#timeline #story{margin-left:auto}}
+    </style>
+    <header><label for="hour">Time travel</label><span id="timeReadout"></span>
+    <button id="nowButton">Now</button><button id="story">↓ Story PNG</button></header>
+    <input type="range" id="hour" min="0" step="1" aria-describedby="timeReadout">
+    <footer><span id="firstHour"></span><span id="sunHours"></span><span id="lastHour"></span></footer>
+    <div role="status" id="storyStatus"></div>`;
+  byId('weatherDashboard').prepend(panel);
+  const sky = document.createElement('div');
+  sky.id = 'skyLight';
+  sky.innerHTML = '<div style="width:48vmin;height:48vmin;border-radius:50%;mask-image:radial-gradient(black 5%,transparent 70%)"></div>';
+  document.querySelector('.app-container').before(sky);
+  byId('hour').oninput = e => { preview = hours[+e.target.value]; renderDashboard(true); };
+  byId('nowButton').onclick = () => { preview = null; renderDashboard(true); };
+  byId('story').onclick = saveStory;
+}
+
+function resetHours(w) {
+  preview = null;
+  hours = [];
+  byId('storyStatus').textContent = '';
+  if (!w.demo && w.hourly?.time) {
+    const date = localStamp(w,w.current.time).slice(0,10);
+    const fields = 'temperature_2m apparent_temperature weather_code is_day relative_humidity_2m wind_speed_10m wind_direction_10m precipitation surface_pressure uv_index'.split(' ');
+    w.hourly.time.forEach((time,i) => {
+      if (Math.abs(time-w.current.time)>90000 || localStamp(w,time).slice(0,10)!==date) return;
+      if (!fields.every(k=>Number.isFinite(w.hourly[k]?.[i]))) return;
+      hours.push(Object.fromEntries(['time',...fields].map(k=>[k,w.hourly[k][i]])));
+    });
+  }
+  const range = byId('hour');
+  range.max = Math.max(0,hours.length-1);
+  range.disabled = hours.length < 2;
+  byId('firstHour').textContent = hours.length ? localStamp(w,hours[0].time).slice(-5) : '';
+  byId('lastHour').textContent = hours.length ? localStamp(w,hours.at(-1).time).slice(-5) : '';
+}
+
+function paintTime(w,c) {
+  const range = byId('hour');
+  const stamp = w.demo ? 'Offline sample' : localStamp(w,c.time);
+  const mode = w.demo ? '' : preview ? 'Hourly preview · ' : 'Live · ';
+  if (!preview) range.value = Math.max(0,hours.findLastIndex(h=>h.time<=c.time));
+  byId('nowButton').disabled = !preview;
+  byId('timeReadout').textContent = mode + stamp + (w.demo ? '' : ' local');
+  byId('localTimeDisplay').textContent = mode + stamp;
+  range.setAttribute('aria-valuetext',mode + stamp + ', ' + byId('currentTemp').textContent + byId('tempUnitDisplay').textContent + ', ' + byId('weatherCondition').textContent);
+  const {sunrise:r,sunset:s} = w.today || {};
+  const normal = Number.isFinite(r) && s>r && s-r<86400;
+  byId('sunHours').textContent = range.disabled ? 'Hourly preview unavailable' : normal ?
+    '↑ ' + localStamp(w,r).slice(-5) + '   ↓ ' + localStamp(w,s).slice(-5) : 'Local hours';
+  const hour = w.demo ? (c.is_day ? 12 : 0) : +stamp.slice(11,13) + +stamp.slice(14)/60;
+  const phase = normal ? (c.time-r)/(s-r) : (hour-6)/12;
+  const arc = Math.sin(Math.PI*Math.max(0,Math.min(1,phase)));
+  const day = !!c.is_day;
+  const warmth = day ? (1-arc)**2 : 0;
+  const x = 10 + 80*(day ? Math.min(1,Math.max(0,phase)) : Math.min(1,((hour+6)%24)/12));
+  const y = day ? 52-43*arc : 13+Math.abs(hour-12);
+  const tint = day ? (warmth>.22 ? '#ffa269' : '#61cdff') : '#7674e8';
+  light = {day,warmth,x,tint};
+  const sky = byId('skyLight');
+  sky.style.setProperty('--sunset',warmth);
+  sky.style.background = day ? 'linear-gradient(175deg,rgba(32,128,208,.20),rgba(255,145,68,'+(.025+.28*warmth)+'))' :
+    'linear-gradient(165deg,#060e3980,#53259030)';
+  sky.firstChild.style.transform = 'translate(calc('+x+'vw - 24vmin),calc('+y+'vh - 24vmin))';
+  sky.firstChild.style.backgroundColor = day ? '#ffdd9059' : '#c6cfff39';
+  const root = document.documentElement.style;
+  root.setProperty('--cast',(50-x)*.55+'px '+(8+arc*13)+'px 38px #0008');
+  root.setProperty('--angle',(70+x)+'deg');
+  root.setProperty('--rim',tint+'77');
+  root.setProperty('--wash',tint+(day?'26':'1e'));
+}
+
+function saveStory() {
+  const w = state.weatherData, c = preview || w.current;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080; canvas.height = 1920;
+  const g = canvas.getContext('2d');
+  const {day,warmth,x} = light;
+  const sky = g.createLinearGradient(0,0,0,1680);
+  const colors = !day ? ['#070f32','#483a94','#db85ad'] :
+    warmth>.22 ? ['#321943','#c34b68','#ffc067'] : ['#082952','#1175af','#8ce7df'];
+  colors.forEach((color,i)=>sky.addColorStop(i*.5,color));
+  g.fillStyle=sky; g.fillRect(0,0,1080,1920);
+  const disc = (cx,cy,r,color) => {
+    g.fillStyle=color; g.beginPath(); g.arc(cx,cy,r,0,Math.PI*2); g.fill();
+  };
+  if (!day) for(let i=1;i<126;i++) disc(i*307%1080,i*i*37%1360,1+i%3,'#ffffff88');
+  const ox = 250+x*5.8;
+  for(let i=5;i>0;i--) disc(ox,1190,208+i*55,'#fff3ce13');
+  disc(ox,1190,208,day?'#fff4c2':'#eeeaff');
+  for(let k=0;k<6;k++){
+    g.beginPath(); g.moveTo(0,1920);
+    for(let j=0;j<=1080;j+=4)g.lineTo(j,1270+k*79+92*Math.sin(j/238+k*2)+24*Math.cos(j/81+k));
+    g.lineTo(1080,1920);g.closePath();
+    g.fillStyle=['#182c5559','#16294e77','#162949aa','#112544cc','#0c1d3aed','#07172e'][k];
+    g.fill();g.strokeStyle='#ffffff44';g.lineWidth=2;g.stroke();
+  }
+  function type(str,size,y,weight=700,color='#fff',left=80,width=920){
+    g.fillStyle=color; g.font=weight+' '+size+'px Arial, sans-serif';
+    g.fillText(str,left,y,width);
+  }
+  type('SkyPulse',45,202);
+  type(w.demo?'SAMPLE':preview?'HOURLY PREVIEW':'LIVE WEATHER',26,200,700,'#fff',730,270);
+  g.fillStyle='#ffffff66';g.fillRect(80,242,920,2);
+  type(state.city,112,399);
+  type([state.region,state.country].filter(Boolean).join('  /  '),38,465,400);
+  type(byId('currentTemp').textContent+byId('tempUnitDisplay').textContent,274,780);
+  type(byId('weatherCondition').textContent,62,886);
+  type(w.demo?'Offline sample':localStamp(w,c.time)+'   /   LOCAL TIME',34,960,400);
+  type('FEELS LIKE',26,1655,700,'#9ddcd9');
+  type(byId('feelsLikeTemp').textContent,58,1726);
+  type('HUMIDITY',26,1655,700,'#9ddcd9',590);
+  type(byId('humidityValue').textContent+'%',58,1726,700,'#fff',590);
+  type(w.demo?'Illustrative sample data':'Weather data by Open-Meteo · CC BY 4.0',24,1804,400,'#bcd1e1');
+  canvas.toBlob(blob=>{
+    if (!blob) { byId('storyStatus').textContent='PNG unavailable. Try again.'; return; }
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download='SkyPulse-Story.png';a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  },'image/png');
+}
+
 function initApp() {
+  setupTime();
   setupComparison();
   setupScene();
   const searchForm = document.getElementById('searchForm');
