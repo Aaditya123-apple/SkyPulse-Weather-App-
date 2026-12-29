@@ -1330,7 +1330,7 @@ function setupTime() {
     <button id="nowButton">Now</button></header>
     <input type="range" id="hour" min="0" step="1" aria-describedby="timeReadout">
     <footer><span id="firstHour"></span><span id="sunHours"></span><span id="lastHour"></span></footer>`;
-  byId('weatherDashboard').prepend(panel);
+  document.querySelector('.hero-card').after(panel);
   const sky = document.createElement('div');
   sky.id = 'skyLight';
   sky.innerHTML = '<div style="width:48vmin;height:48vmin;border-radius:50%;mask-image:radial-gradient(black 5%,transparent 70%)"></div>';
@@ -1364,8 +1364,8 @@ function paintTime(w,c) {
   const mode = w.demo ? '' : preview ? 'Hourly preview · ' : 'Live · ';
   if (!preview) range.value = Math.max(0,hours.findLastIndex(h=>h.time<=c.time));
   byId('nowButton').disabled = !preview;
-  byId('timeReadout').textContent = mode + stamp + (w.demo ? '' : ' local');
-  byId('localTimeDisplay').textContent = mode + stamp;
+  byId('timeReadout').textContent = w.demo ? stamp : (preview ? 'Preview' : 'Live') + ' · ' + stamp.slice(-5) + ' local';
+  byId('localTimeDisplay').textContent = w.demo ? stamp : new Intl.DateTimeFormat('en',{weekday:'short',day:'numeric',month:'short',timeZone:w.timezone}).format(c.time*1000) + ' · ' + stamp.slice(-5);
   range.setAttribute('aria-valuetext',mode + stamp + ', ' + byId('currentTemp').textContent + byId('tempUnitDisplay').textContent + ', ' + byId('weatherCondition').textContent);
   const {sunrise:r,sunset:s} = w.today || {};
   const normal = Number.isFinite(r) && s>r && s-r<86400;
@@ -1381,8 +1381,8 @@ function paintTime(w,c) {
   const tint = day ? (warmth>.22 ? '#ffa269' : '#61cdff') : '#7674e8';
   const sky = byId('skyLight');
   sky.style.setProperty('--sunset',warmth);
-  sky.style.background = day ? 'linear-gradient(175deg,rgba(32,128,208,.20),rgba(255,145,68,'+(.025+.28*warmth)+'))' :
-    'linear-gradient(165deg,#060e3980,#53259030)';
+  sky.style.background = day ? 'linear-gradient(175deg,rgba(32,128,208,.08),rgba(255,145,68,'+(.025+.45*warmth)+'))' :
+    'linear-gradient(165deg,#060e397d,#271c6240)';
   sky.firstChild.style.transform = 'translate(calc('+x+'vw - 24vmin),calc('+y+'vh - 24vmin))';
   sky.firstChild.style.backgroundColor = day ? '#ffdd9059' : '#c6cfff39';
   const root = document.documentElement.style;
