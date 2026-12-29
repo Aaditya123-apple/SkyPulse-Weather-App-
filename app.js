@@ -1299,7 +1299,7 @@ function setupComparison() {
 
 
 const byId = id => document.getElementById(id);
-let preview = null, hours = [], light;
+let preview = null, hours = [];
 function setupTime() {
   const panel = document.createElement('section');
   panel.id = 'timeline';
@@ -1310,7 +1310,7 @@ function setupTime() {
       #timeline header label{font-weight:800;font-size:1.04rem}
       #timeReadout{font-size:.89rem;color:#c8ebff;margin-right:auto}
       #timeline button{font:inherit;font-weight:700;font-size:.84rem;cursor:pointer;min-height:42px;padding:0 16px;border-radius:25px;border:1px solid #ffffff44;background:#ffffff0e;color:white}
-      #timeline #story{background:#b6f4ec;color:#08243a}
+
       #timeline button:disabled{opacity:.55;cursor:default}
       #hour{appearance:none;width:100%;display:block;height:42px;margin:3px 0;background:linear-gradient(90deg,#635aae,#ef9396 25%,#ffdc8a 34%,#73deff 50%,#ffc174 68%,#cb739c 79%,#6052ad) center/100% 8px no-repeat;cursor:pointer}
       #hour::-webkit-slider-thumb{appearance:none;width:23px;height:23px;border-radius:50%;background:white;border:4px solid #234264;box-shadow:0 0 0 2px white}
@@ -1324,13 +1324,12 @@ function setupTime() {
         #skyLight::after{transition:opacity .35s}
         #skyLight>div{transition:transform .32s ease-out,background-color .3s}
       }
-      @media(max-width:620px){#timeline{padding:14px}#timeReadout{flex-basis:100%}#timeline #story{margin-left:auto}}
+      @media(max-width:620px){#timeline{padding:14px}#timeReadout{flex-basis:100%}}
     </style>
     <header><label for="hour">Time travel</label><span id="timeReadout"></span>
-    <button id="nowButton">Now</button><button id="story">↓ Story PNG</button></header>
+    <button id="nowButton">Now</button></header>
     <input type="range" id="hour" min="0" step="1" aria-describedby="timeReadout">
-    <footer><span id="firstHour"></span><span id="sunHours"></span><span id="lastHour"></span></footer>
-    <div role="status" id="storyStatus"></div>`;
+    <footer><span id="firstHour"></span><span id="sunHours"></span><span id="lastHour"></span></footer>`;
   byId('weatherDashboard').prepend(panel);
   const sky = document.createElement('div');
   sky.id = 'skyLight';
@@ -1338,13 +1337,11 @@ function setupTime() {
   document.querySelector('.app-container').before(sky);
   byId('hour').oninput = e => { preview = hours[+e.target.value]; renderDashboard(true); };
   byId('nowButton').onclick = () => { preview = null; renderDashboard(true); };
-  byId('story').onclick = saveStory;
 }
 
 function resetHours(w) {
   preview = null;
   hours = [];
-  byId('storyStatus').textContent = '';
   if (!w.demo && w.hourly?.time) {
     const date = localStamp(w,w.current.time).slice(0,10);
     const fields = 'temperature_2m apparent_temperature weather_code is_day relative_humidity_2m wind_speed_10m wind_direction_10m precipitation surface_pressure uv_index'.split(' ');
@@ -1382,7 +1379,6 @@ function paintTime(w,c) {
   const x = 10 + 80*(day ? Math.min(1,Math.max(0,phase)) : Math.min(1,((hour+6)%24)/12));
   const y = day ? 52-43*arc : 13+Math.abs(hour-12);
   const tint = day ? (warmth>.22 ? '#ffa269' : '#61cdff') : '#7674e8';
-  light = {day,warmth,x,tint};
   const sky = byId('skyLight');
   sky.style.setProperty('--sunset',warmth);
   sky.style.background = day ? 'linear-gradient(175deg,rgba(32,128,208,.20),rgba(255,145,68,'+(.025+.28*warmth)+'))' :
@@ -1394,56 +1390,6 @@ function paintTime(w,c) {
   root.setProperty('--angle',(70+x)+'deg');
   root.setProperty('--rim',tint+'77');
   root.setProperty('--wash',tint+(day?'26':'1e'));
-}
-
-function saveStory() {
-  const w = state.weatherData, c = preview || w.current;
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080; canvas.height = 1920;
-  const g = canvas.getContext('2d');
-  const {day,warmth,x} = light;
-  const sky = g.createLinearGradient(0,0,0,1680);
-  const colors = !day ? ['#070f32','#483a94','#db85ad'] :
-    warmth>.22 ? ['#321943','#c34b68','#ffc067'] : ['#082952','#1175af','#8ce7df'];
-  colors.forEach((color,i)=>sky.addColorStop(i*.5,color));
-  g.fillStyle=sky; g.fillRect(0,0,1080,1920);
-  const disc = (cx,cy,r,color) => {
-    g.fillStyle=color; g.beginPath(); g.arc(cx,cy,r,0,Math.PI*2); g.fill();
-  };
-  if (!day) for(let i=1;i<126;i++) disc(i*307%1080,i*i*37%1360,1+i%3,'#ffffff88');
-  const ox = 250+x*5.8;
-  for(let i=5;i>0;i--) disc(ox,1190,208+i*55,'#fff3ce13');
-  disc(ox,1190,208,day?'#fff4c2':'#eeeaff');
-  for(let k=0;k<6;k++){
-    g.beginPath(); g.moveTo(0,1920);
-    for(let j=0;j<=1080;j+=4)g.lineTo(j,1270+k*79+92*Math.sin(j/238+k*2)+24*Math.cos(j/81+k));
-    g.lineTo(1080,1920);g.closePath();
-    g.fillStyle=['#182c5559','#16294e77','#162949aa','#112544cc','#0c1d3aed','#07172e'][k];
-    g.fill();g.strokeStyle='#ffffff44';g.lineWidth=2;g.stroke();
-  }
-  function type(str,size,y,weight=700,color='#fff',left=80,width=920){
-    g.fillStyle=color; g.font=weight+' '+size+'px Arial, sans-serif';
-    g.fillText(str,left,y,width);
-  }
-  type('SkyPulse',45,202);
-  type(w.demo?'SAMPLE':preview?'HOURLY PREVIEW':'LIVE WEATHER',26,200,700,'#fff',730,270);
-  g.fillStyle='#ffffff66';g.fillRect(80,242,920,2);
-  type(state.city,112,399);
-  type([state.region,state.country].filter(Boolean).join('  /  '),38,465,400);
-  type(byId('currentTemp').textContent+byId('tempUnitDisplay').textContent,274,780);
-  type(byId('weatherCondition').textContent,62,886);
-  type(w.demo?'Offline sample':localStamp(w,c.time)+'   /   LOCAL TIME',34,960,400);
-  type('FEELS LIKE',26,1655,700,'#9ddcd9');
-  type(byId('feelsLikeTemp').textContent,58,1726);
-  type('HUMIDITY',26,1655,700,'#9ddcd9',590);
-  type(byId('humidityValue').textContent+'%',58,1726,700,'#fff',590);
-  type(w.demo?'Illustrative sample data':'Weather data by Open-Meteo · CC BY 4.0',24,1804,400,'#bcd1e1');
-  canvas.toBlob(blob=>{
-    if (!blob) { byId('storyStatus').textContent='PNG unavailable. Try again.'; return; }
-    const a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);a.download='SkyPulse-Story.png';a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-  },'image/png');
 }
 
 function initApp() {
