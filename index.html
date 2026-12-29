@@ -8,8 +8,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=places1" />
+  <link rel="stylesheet" href="style.css?v=horizon8" />
   <link rel="preconnect" href="https://thumb.wikimedia.org">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%239cf2e1'/%3E%3Cpath d='M10 23a6 6 0 1 1 6-9 5 5 0 1 1 5 9Z' fill='none' stroke='%23092335' stroke-width='2'/%3E%3C/svg%3E">
 </head>
 <body>
   <!-- Ambient background glow elements -->
@@ -18,7 +19,7 @@
 
   <div class="app-container">
     <!-- Top Navigation / Header -->
-    <header class="app-header">
+    <div class="mast"><header class="app-header">
       <div class="brand">
         <div class="brand-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -51,7 +52,7 @@
         <input 
           type="text" 
           id="cityInput" 
-          placeholder="Search any city worldwide (e.g., Tokyo, London, New York)..." 
+          placeholder="Search a city or town" 
           autocomplete="off" 
           spellcheck="false"
           aria-label="Search city" role="combobox" aria-autocomplete="list"
@@ -92,7 +93,7 @@
       </div>
     </section>
 
-    <!-- Error Alert Box -->
+    </div><!-- Error Alert Box -->
     <div id="errorAlert" class="error-alert hidden" role="alert">
       <div class="error-icon">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -336,6 +337,6 @@
     </footer>
   </div>
 
-  <script src="app.js?v=hours7"></script>
+  <script src="app.js?v=horizon8"></script>
 </body>
 </html>
